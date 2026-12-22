@@ -1,4 +1,5 @@
 name = "openhrv"
+logpush = true
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
 
@@ -26,6 +27,9 @@ binding = "AI"
 # D6: notification scheduler tick (rules evaluated in the owner's timezone).
 [triggers]
 crons = ["*/15 * * * *"]
+
+[observability]
+enabled = true
 
 [observability.logs]
 enabled = true
