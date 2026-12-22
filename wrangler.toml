@@ -30,11 +30,16 @@ crons = ["*/15 * * * *"]
 
 [observability]
 enabled = true
+head_sampling_rate = 1
 
 [observability.logs]
 enabled = true
+head_sampling_rate = 1
+invocation_logs = false
 persist = true
 
 [observability.traces]
+enabled = false
+
+[observability.issues]
 enabled = true
-persist = true
