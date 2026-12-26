@@ -1,6 +1,9 @@
 name = "openhrv"
 logpush = true
 main = "src/index.ts"
+# Cloudflare Access protects the production hostname only. Preview URLs would
+# serve the app without a login, so keep them off.
+preview_urls = false
 compatibility_date = "2025-09-01"
 
 [vars]
