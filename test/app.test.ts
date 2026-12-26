@@ -3,7 +3,7 @@ import { app } from "../src/index";
 
 // No D1 binding in unit tests: DB helpers degrade to empty results by design,
 // so page shells and discovery surfaces must still render.
-const env = { OWNER_EMAIL: "barkleesanders@gmail.com", GIT_SHA: "testsha" } as never;
+const env = { OWNER_EMAIL: "barkleesanders@gmail.com", ACCESS_MODE: "off", GIT_SHA: "testsha" } as never;
 
 describe("app shell + discovery (Phase 1.4w WebMCP surface)", () => {
   it("GET /api/health reports ok + sha", async () => {

@@ -13,7 +13,7 @@ const OWNER = "barkleesanders@gmail.com";
 
 function makeEnv(): { env: Env; db: StubD1 } {
   const db = new StubD1();
-  const env = { DB: db, OWNER_EMAIL: OWNER, GIT_SHA: "test" } as unknown as Env;
+  const env = { DB: db, OWNER_EMAIL: OWNER, ACCESS_MODE: "off", GIT_SHA: "test" } as unknown as Env;
   return { env, db };
 }
 

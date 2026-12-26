@@ -8,6 +8,10 @@ compatibility_date = "2025-09-01"
 
 [vars]
 OWNER_EMAIL = "barkleesanders@gmail.com"
+# Access application the app verifies every session token against (not secrets:
+# both appear in the public login redirect). Without them everything is denied.
+ACCESS_TEAM_DOMAIN = "esbe.cloudflareaccess.com"
+ACCESS_AUD = "b864936f6f9cf3a6cc48f47b3c539b4bb6746ee693a95a05a54a5d6da2e7e2f0"
 # GIT_SHA is stamped from git HEAD by scripts/deploy.sh on every deploy.
 # Never put a placeholder value here - an unstamped deploy must be visible.
 GIT_SHA = ""

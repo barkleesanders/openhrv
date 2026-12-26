@@ -151,7 +151,7 @@ describe("push endpoints + dispatch (stub D1, stubbed fetch)", () => {
     const db = new StubD1();
     const env = {
       DB: db,
-      OWNER_EMAIL: "barkleesanders@gmail.com",
+      OWNER_EMAIL: "barkleesanders@gmail.com", ACCESS_MODE: "off",
       GIT_SHA: "test",
       VAPID_PUBLIC_KEY: vapid.publicKey,
       VAPID_PRIVATE_KEY: vapid.privateKey,

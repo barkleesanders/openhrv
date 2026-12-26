@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { computeHrv, parseRrText } from "./hrv";
+import { verifyAccessJwt } from "./access";
 import {
   ICON_SVG,
   aboutPage,
@@ -130,6 +131,10 @@ export interface Env {
   DB: D1Database;
   OWNER_EMAIL: string;
   GIT_SHA?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+  /** Unit tests only. Never set in wrangler.toml: verification fails closed. */
+  ACCESS_MODE?: string;
   STRAVA_CLIENT_ID?: string;
   STRAVA_CLIENT_SECRET?: string;
   STRAVA_VERIFY_TOKEN?: string;
@@ -178,21 +183,36 @@ app.onError((err, c) => {
   return c.text("Something went wrong \u2014 please reload the page.", 500);
 });
 
-/** Owner lock: Cloudflare Access injects the authenticated email header.
- *  When present it must be the owner; Access itself blocks everyone else at
- *  the edge (unauthenticated requests never reach this Worker). */
+/** Owner lock. Every request needs a verified Cloudflare Access session for
+ *  the owner (header, or the CF_Authorization cookie on Access bypass paths),
+ *  except the lanes whose handlers enforce their own token. Default deny:
+ *  an Access bypass or an unprotected hostname must never expose data.
+ *  (2026-12-26: /api/export/data.json was public through the bypass app.) */
 const TOKEN_GATED_PREFIXES = ["/api/import/", "/api/export/health-writeback", "/api/webhooks/", "/api/watch/"];
-app.use("/api/*", async (c, next) => {
+
+async function ownerSession(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  const owner = (c.env.OWNER_EMAIL ?? "").toLowerCase();
+  if (c.env.ACCESS_MODE === "off") {
+    const header = c.req.header("cf-access-authenticated-user-email");
+    return !header || header.toLowerCase() === owner;
+  }
+  const token =
+    c.req.header("cf-access-jwt-assertion") ??
+    /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(c.req.header("cookie") ?? "")?.[1] ??
+    "";
+  const claims = await verifyAccessJwt(token, { teamDomain: c.env.ACCESS_TEAM_DOMAIN ?? "", aud: c.env.ACCESS_AUD ?? "" });
+  if (!claims) return false;
+  // Service tokens carry no email; the Access policy is what admitted them.
+  return claims.email ? claims.email.toLowerCase() === owner : Boolean(claims.common_name);
+}
+
+app.use("*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   // Import / write-back / webhook lanes authenticate with their own tokens
-  // (phones and Strava's servers hold no Access session); a dedicated
-  // Cloudflare Access bypass application covers exactly those paths, and
-  // the handlers enforce the token. Everything else uses the Access identity.
+  // (phones and Strava's servers hold no Access session); the handlers
+  // enforce the token.
   if (TOKEN_GATED_PREFIXES.some((p) => path.startsWith(p))) return next();
-  const email = c.req.header("cf-access-authenticated-user-email");
-  if (email && email.toLowerCase() !== (c.env.OWNER_EMAIL ?? "").toLowerCase()) {
-    return c.json({ ok: false, error: "forbidden" }, 403);
-  }
+  if (!(await ownerSession(c))) return c.json({ ok: false, error: "forbidden" }, 403);
   await next();
 });
 
@@ -1526,7 +1546,7 @@ app.post("/api/settings/flags", async (c) => {
 });
 
 // ---------------------------------------------------------------- longevity wave (PLSI): labs, DOB, PhenoAge page
-app.post("/api/labs", async (c) => {
+const saveLabs = async (c: Context<{ Bindings: Env }>) => {
   const owner = c.env.OWNER_EMAIL;
   const body = (await c.req.json().catch(() => ({}))) as {
     drawn_on?: unknown;
@@ -1563,9 +1583,10 @@ app.post("/api/labs", async (c) => {
     saved++;
   }
   return c.json({ ok: true, saved });
-});
+};
+app.post("/api/labs", saveLabs);
 
-app.post("/api/settings/dob", async (c) => {
+const saveDob = async (c: Context<{ Bindings: Env }>) => {
   const body = (await c.req.json().catch(() => ({}))) as { dob?: unknown };
   const dob = typeof body.dob === "string" ? body.dob : "";
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -1574,12 +1595,13 @@ app.post("/api/settings/dob", async (c) => {
   }
   await setSetting(c.env.DB, c.env.OWNER_EMAIL, "dob", dob);
   return c.json({ ok: true });
-});
+};
+app.post("/api/settings/dob", saveDob);
 
 /** Genetics setting (session lane): the APOE summary derived from the
  *  owner's own 23andMe raw data, written by the Mini importer. Values are
  *  never logged. Loose shape validation only. */
-app.post("/api/settings/genetics", async (c) => {
+const saveGenetics = async (c: Context<{ Bindings: Env }>) => {
   const body = (await c.req.json().catch(() => ({}))) as { apoe?: unknown; snps?: unknown; source?: unknown };
   const apoe = typeof body.apoe === "string" ? body.apoe.trim() : "";
   if (!apoe || apoe.length > 12) return c.json({ ok: false, error: "APOE diplotype is required (max 12 chars)." }, 400);
@@ -1596,11 +1618,12 @@ app.post("/api/settings/genetics", async (c) => {
   const source = typeof body.source === "string" && body.source.trim() ? body.source.trim().slice(0, 200) : "23andMe";
   await setSetting(c.env.DB, c.env.OWNER_EMAIL, "genetics", JSON.stringify({ apoe, snps, source }));
   return c.json({ ok: true });
-});
+};
+app.post("/api/settings/genetics", saveGenetics);
 
 /** Family-longevity setting (session lane): the owner's heritage-tree
  *  summary (names + birth/death years), written by the Mini importer. */
-app.post("/api/settings/family", async (c) => {
+const saveFamily = async (c: Context<{ Bindings: Env }>) => {
   const body = (await c.req.json().catch(() => ({}))) as { members?: unknown };
   if (!Array.isArray(body.members) || body.members.length < 1 || body.members.length > 50) {
     return c.json({ ok: false, error: "members must be an array of 1-50 people." }, 400);
@@ -1625,7 +1648,8 @@ app.post("/api/settings/family", async (c) => {
   }
   await setSetting(c.env.DB, c.env.OWNER_EMAIL, "family_longevity", JSON.stringify({ members }));
   return c.json({ ok: true });
-});
+};
+app.post("/api/settings/family", saveFamily);
 
 app.get("/longevity", async (c) => {
   const owner = c.env.OWNER_EMAIL;
@@ -1874,7 +1898,7 @@ export async function runScheduled(env: Env, fetchImpl: typeof fetch = fetch): P
   // Newest Apple Health import: independent of whatever host runs the sync.
   const recent = await all(env.DB, "SELECT start_at, source FROM health_samples WHERE owner = ? ORDER BY start_at DESC LIMIT 200", owner);
   const newest = Math.max(
-    ...recent.filter((r) => String(r.source).startsWith("health_auto_export")).map((r) => Date.parse(String(r.start_at))).filter(Number.isFinite),
+    ...recent.filter((r) => String(r.source).startsWith("health_auto_export")).map((r) => Date.parse(String(r.start_at))).filter((t) => Number.isFinite(t) && t <= now.getTime()),
   );
   const lastLow = logRows.find((r) => String(r.type) === "low_battery" && String(r.status) === "sent");
   const due = dueNotifications(cfg, {
@@ -2057,6 +2081,17 @@ app.post("/api/settings/import-token/regenerate", async (c) => {
   return c.json({ ok: true, token });
 });
 
+/** Health-records import (weekly FHIR job): same writes as the owner pages,
+ *  under the import token, so the job needs no Cloudflare admin credential. */
+for (const [path, save] of [
+  ["/api/import/labs", saveLabs],
+  ["/api/import/settings/dob", saveDob],
+  ["/api/import/settings/genetics", saveGenetics],
+  ["/api/import/settings/family", saveFamily],
+] as const) {
+  app.post(path, async (c) => ((await verifyImportToken(c)) ? save(c) : c.json({ ok: false, error: "bad import token" }, 401)));
+}
+
 app.post("/api/import/health-auto-export", async (c) => {
   if (!(await verifyImportToken(c))) return c.json({ ok: false, error: "bad import token" }, 401);
   const body = await c.req.json().catch(() => null);
@@ -2122,7 +2157,8 @@ app.post("/api/import/shortcut", async (c) => {
   return c.json({ ok: true, received: samples.length, inserted });
 });
 app.post("/api/import/export-xml", async (c) => {
-  const fromSession = Boolean(c.req.header("cf-access-authenticated-user-email"));
+  const signedIn = Boolean(c.req.header("cf-access-jwt-assertion") || /CF_Authorization=/.test(c.req.header("cookie") ?? ""));
+  const fromSession = (signedIn || c.env.ACCESS_MODE === "off") && (await ownerSession(c));
   if (!fromSession && !(await verifyImportToken(c))) return c.json({ ok: false, error: "auth required" }, 401);
   let xml = "";
   const ct = c.req.header("content-type") ?? "";

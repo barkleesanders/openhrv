@@ -27,7 +27,7 @@ const jsonInit = (body: unknown): RequestInit => ({
 
 function makeEnv(extra: Record<string, unknown> = {}): { env: Env; db: StubD1 } {
   const db = new StubD1();
-  const env = { DB: db, OWNER_EMAIL: OWNER, GIT_SHA: "test", ...extra } as unknown as Env;
+  const env = { DB: db, OWNER_EMAIL: OWNER, ACCESS_MODE: "off", GIT_SHA: "test", ...extra } as unknown as Env;
   return { env, db };
 }
 
@@ -155,7 +155,7 @@ describe("coach assembly guard (2026-11-04 deploy-window 500)", () => {
     // onError 500 while identical asks minutes later returned 200. A DB
     // binding that throws on access models that failure faithfully.
     const ai = { run: async () => ({ response: "unused" }) };
-    const env = { OWNER_EMAIL: OWNER, GIT_SHA: "test", AI: ai } as unknown as Env;
+    const env = { OWNER_EMAIL: OWNER, ACCESS_MODE: "off", GIT_SHA: "test", AI: ai } as unknown as Env;
     Object.defineProperty(env, "DB", {
       get() { throw new Error("simulated binding failure during rollout"); },
     });
