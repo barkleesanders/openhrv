@@ -83,6 +83,13 @@ class PosterSabotage(unittest.TestCase):
         Handler.status = 401
         self.assert_loud(self.run_poster(), "HTTP 401")
 
+    def test_sleep_times_match_across_formats(self):
+        sys.path.insert(0, str(HERE))
+        from post_payload import instant
+        self.assertEqual(instant("2026-01-02 23:10:00 -0800"), instant("2026-01-02T23:10:00-08:00"))
+        self.assertEqual(instant("2026-01-03T07:10:00Z"), instant("2026-01-02T23:10:00-08:00"))
+        self.assertIsNone(instant("not a time"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,10 +14,15 @@ import openhrv_common as common
 
 
 def instant(s):
-    try:
-        return datetime.fromisoformat(str(s).replace(" ", "T")).timestamp()
-    except ValueError:
-        return None
+    """Epoch seconds for ISO 8601 or `YYYY-MM-DD HH:MM:SS +/-HHMM`, else None."""
+    text = str(s).strip()
+    for parse in (lambda: datetime.strptime(text, "%Y-%m-%d %H:%M:%S %z"),
+                  lambda: datetime.fromisoformat(text.replace("Z", "+00:00"))):
+        try:
+            return parse().timestamp()
+        except ValueError:
+            pass
+    return None
 
 
 def main():
