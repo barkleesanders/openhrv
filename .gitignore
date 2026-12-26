@@ -1,4 +1,6 @@
 node_modules/
+__pycache__/
+poster/config.json
 .wrangler/
 .dev.vars
 .dev.vars.*

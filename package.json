@@ -12,12 +12,13 @@
   "license": "MIT",
   "name": "openhrv",
   "scripts": {
-    "check": "npm run typecheck && npm run test",
+    "check": "npm run typecheck && npm run test && npm run test:poster",
     "db:migrate": "wrangler d1 migrations apply DB --config wrangler.toml --remote",
     "db:migrate:local": "wrangler d1 migrations apply DB --config wrangler.toml --local",
     "deploy": "bash scripts/deploy.sh",
     "dev": "wrangler dev --config wrangler.toml",
     "test": "vitest run",
+    "test:poster": "python3 -m unittest discover -s poster",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",

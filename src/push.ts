@@ -156,13 +156,14 @@ export async function sendWebPush(
 
 // ------------------------------------------------------------ cron decisions
 
-export type NotificationType = "morning_readiness" | "measurement_reminder" | "low_battery" | "breathing_nudge";
+export type NotificationType = "morning_readiness" | "measurement_reminder" | "low_battery" | "breathing_nudge" | "sync_stale";
 
 export const NOTIFICATION_TYPES: Array<{ type: NotificationType; label: string; defaultTime: string }> = [
   { type: "morning_readiness", label: "Morning readiness (once today's first measurement exists)", defaultTime: "07:30" },
   { type: "measurement_reminder", label: "Measurement reminder (if no reading yet)", defaultTime: "08:00" },
   { type: "low_battery", label: "Low-Battery alert (charge under 25%)", defaultTime: "" },
   { type: "breathing_nudge", label: "Evening breathing nudge (if none logged today)", defaultTime: "20:00" },
+  { type: "sync_stale", label: "Sync stalled (no new Apple Health data for 12 hours)", defaultTime: "" },
 ];
 
 export interface NotificationConfig {
@@ -172,7 +173,7 @@ export interface NotificationConfig {
 }
 
 export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
-  enabled: { morning_readiness: true, measurement_reminder: true, low_battery: true, breathing_nudge: true },
+  enabled: { morning_readiness: true, measurement_reminder: true, low_battery: true, breathing_nudge: true, sync_stale: true },
   times: { morning_readiness: "07:30", measurement_reminder: "08:00", breathing_nudge: "20:00" },
   timeZone: "America/Los_Angeles",
 };
@@ -213,6 +214,7 @@ export interface DueState {
   sentToday: Set<NotificationType>;
   lastLowBatteryAt: string | null; // ISO of last low_battery send
   nowIso: string;
+  dataAgeHours?: number | null; // age of the newest Apple Health sample; null = never synced
 }
 
 export interface DueNotification {
@@ -220,6 +222,8 @@ export interface DueNotification {
   title: string;
   body: string;
 }
+
+export const SYNC_STALE_HOURS = 12;
 
 /** Pure scheduler: which notifications are due right now. */
 export function dueNotifications(cfg: NotificationConfig, s: DueState): DueNotification[] {
@@ -263,6 +267,15 @@ export function dueNotifications(cfg: NotificationConfig, s: DueState): DueNotif
         body: "No breathing session logged today. A short box-breathing session is in More → Breathing.",
       });
     }
+  }
+  // Waking hours only; sentToday caps it at one a day.
+  const age = s.dataAgeHours ?? null;
+  if (due("sync_stale") && age !== null && age >= SYNC_STALE_HOURS && s.localMinutes >= 480 && s.localMinutes < 1320) {
+    out.push({
+      type: "sync_stale",
+      title: "Health data has stopped syncing",
+      body: `Nothing new from Apple Health for ${Math.floor(age)} hours. Check the sync job and the phone.`,
+    });
   }
   return out;
 }

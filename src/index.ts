@@ -1871,6 +1871,11 @@ export async function runScheduled(env: Env, fetchImpl: typeof fetch = fetch): P
   const sentToday = new Set(
     logRows.filter((r) => String(r.status) === "sent" && localDateOf(String(r.at)) === localDate).map((r) => String(r.type)),
   ) as Set<NotificationType>;
+  // Newest Apple Health import: independent of whatever host runs the sync.
+  const recent = await all(env.DB, "SELECT start_at, source FROM health_samples WHERE owner = ? ORDER BY start_at DESC LIMIT 200", owner);
+  const newest = Math.max(
+    ...recent.filter((r) => String(r.source).startsWith("health_auto_export")).map((r) => Date.parse(String(r.start_at))).filter(Number.isFinite),
+  );
   const lastLow = logRows.find((r) => String(r.type) === "low_battery" && String(r.status) === "sent");
   const due = dueNotifications(cfg, {
     localDate,
@@ -1883,6 +1888,7 @@ export async function runScheduled(env: Env, fetchImpl: typeof fetch = fetch): P
     sentToday,
     lastLowBatteryAt: lastLow ? String(lastLow.at) : null,
     nowIso: now.toISOString(),
+    dataAgeHours: Number.isFinite(newest) ? (now.getTime() - newest) / 3600_000 : null,
   });
   let sent = 0;
   for (const n of due) {
