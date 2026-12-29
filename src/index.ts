@@ -2425,7 +2425,12 @@ export { app };
 
 /** Worker entry: Hono fetch handler + the D6 cron scheduler. */
 export default {
-  fetch: app.fetch,
+  fetch: (request: Request, env: Env, ctx?: ExecutionContext) => {
+    // RFC 10095: never accept plain HTTP on workers.dev; refuse before auth, no redirect.
+    if (/^http:\/\/[^/]+\.workers\.dev(:\d+)?\//.test(request.url))
+      return new Response('HTTPS required\n', { status: 403, headers: { 'cache-control': 'no-store' } });
+    return app.fetch(request, env, ctx);
+  },
   scheduled: (_event: unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }): void => {
     ctx.waitUntil(runScheduled(env));
   },
