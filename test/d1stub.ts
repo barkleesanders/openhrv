@@ -2,7 +2,7 @@
  * Minimal in-memory D1 stub for Vitest. Implements exactly the SQL shapes
  * src/index.ts issues: INSERT [OR IGNORE] ... VALUES (?, 'lit', ...) with
  * optional ON CONFLICT(cols) DO UPDATE SET col = excluded.col | ? | literal,
- * SELECT cols|*|COUNT(*) FROM t [WHERE col = ?|'lit' [AND ...]]
+ * SELECT cols|*|COUNT(*) FROM t [WHERE col = ?|'lit' | IFNULL(col, '') [NOT] LIKE 'pat' [AND ...]]
  * [ORDER BY col [DESC]] [LIMIT ?|n], UPDATE ... SET col = ? WHERE ...,
  * DELETE FROM t WHERE col = ? [AND ...]. Not a SQL engine — a test double
  * faithful to the statements the app actually runs.
@@ -90,6 +90,19 @@ class StubStmt {
     if (!where) return true;
     const conds = where.split(/\s+AND\s+/i);
     for (const cond of conds) {
+      // IFNULL(col, '') [NOT] LIKE 'pattern' — the hourly/daily split on
+      // meta_json. SQLite LIKE: % = any run, _ = one char, ASCII case-blind.
+      const like = /^IFNULL\((\w+),\s*''\)\s+(NOT\s+)?LIKE\s+'(.*)'$/i.exec(cond.trim());
+      if (like) {
+        const [, col, not, pat] = like;
+        const re = new RegExp(
+          `^${pat.replace(/''/g, "'").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".")}$`,
+          "is",
+        );
+        const hit = re.test(String(row[col] ?? ""));
+        if (hit === Boolean(not)) return false;
+        continue;
+      }
       const m = /^(\w+)\s*=\s*(.+)$/.exec(cond.trim());
       if (!m) throw new Error(`stub: unsupported WHERE condition: ${cond}`);
       const val = literalValue(m[2], binds, bi);

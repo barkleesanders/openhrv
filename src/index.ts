@@ -232,6 +232,23 @@ async function first(db: D1Database, sql: string, ...bind: unknown[]): Promise<R
   return rows[0] ?? null;
 }
 
+/** Capped reads must keep the NEWEST rows. "ORDER BY x ASC LIMIT n" keeps
+ *  the oldest n, so once a table outgrows its cap every newer day silently
+ *  drops out and the dashboard freezes on old data. Callers pass a query
+ *  that sorts newest first ("ORDER BY x DESC LIMIT n"); the rows come back
+ *  oldest first, the order the scoring, chart and lab code expects. */
+async function newestOldestFirst(db: D1Database, sql: string, ...bind: unknown[]): Promise<Row[]> {
+  return (await all(db, sql, ...bind)).reverse();
+}
+
+/** Hourly points (granularity wave) are written through JSON.stringify, so
+ *  their meta_json always carries this exact fragment. Daily derivation
+ *  (healthDays, monthMeans, the Lab) skips them, so the capped reads that
+ *  feed it filter them out in SQL: dense hourly rows must not use up the
+ *  cap and push out the daily rows. */
+const DAILY_ONLY_SQL = `IFNULL(meta_json, '') NOT LIKE '%"granularity":"hourly"%'`;
+const HOURLY_ONLY_SQL = `IFNULL(meta_json, '') LIKE '%"granularity":"hourly"%'`;
+
 /** Per-day inputs from the imported health_samples store (Apple Health
  *  daily aggregates) — the gauge path for every day without a real RR
  *  measurement. SPEC.md "Aggregate score mappings". */
@@ -247,11 +264,11 @@ function rowGranularity(metaJson: unknown): string | undefined {
 }
 
 async function healthDayInputs(db: D1Database): Promise<HealthDay[]> {
-  const samples = await all(
+  const samples = await newestOldestFirst(
     db,
-    "SELECT type, value, unit, start_at, end_at, source, meta_json FROM health_samples ORDER BY start_at ASC LIMIT 10000",
+    `SELECT type, value, unit, start_at, end_at, source, meta_json FROM health_samples WHERE ${DAILY_ONLY_SQL} ORDER BY start_at DESC LIMIT 10000`,
   );
-  const sleepRows = await all(db, "SELECT end_at, duration_s FROM sleep LIMIT 500");
+  const sleepRows = await newestOldestFirst(db, "SELECT end_at, duration_s FROM sleep ORDER BY end_at DESC LIMIT 500");
   return healthDays(
     (samples as Array<Record<string, unknown>>).map((s) => ({
       type: String(s.type),
@@ -270,9 +287,9 @@ async function todayData(db: D1Database): Promise<TodayData> {
     "SELECT id, taken_at, source, mean_hr_bpm, rmssd_ms, sdnn_ms, pnn50_pct, baevsky_si, lf_hf_ratio FROM measurements ORDER BY taken_at DESC LIMIT 10",
   )) as Array<Record<string, number | string>>;
   const latest = history[0] ?? null;
-  const asc = (await all(
+  const asc = (await newestOldestFirst(
     db,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
   // Gauges: one merged per-day series — a real RR measurement wins its
   // day; imported Apple Health daily aggregates fill every other day.
@@ -292,7 +309,7 @@ async function todayData(db: D1Database): Promise<TodayData> {
           source: hDays.find((d) => d.date === latestGauge.date)?.sdnnSource ?? "Apple Health",
         }
       : null;
-  const breathingRows = await all(db, "SELECT taken_at FROM breathing_sessions LIMIT 500");
+  const breathingRows = await newestOldestFirst(db, "SELECT taken_at FROM breathing_sessions ORDER BY taken_at DESC LIMIT 500");
   const lastHealthDay = [...hDays].reverse().find((x) => x.sdnnMs !== null) ?? null;
   const healthCard = lastHealthDay
     ? {
@@ -651,9 +668,9 @@ app.get("/api/mydata", async (c) => handleMyData(c.env.DB));
 
 // ---------------------------------------------------------------- scores + impact (D5)
 app.get("/api/scores", async (c) => {
-  const rows = (await all(
+  const rows = (await newestOldestFirst(
     c.env.DB,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
   const hDays = await healthDayInputs(c.env.DB);
   const gaugeDays = mergeGaugeDays(measurementGaugeDays(rows), scoreHealthDays(hDays));
@@ -765,9 +782,9 @@ app.get("/api/scores", async (c) => {
 async function impactDayAggregates(
   db: D1Database,
 ): Promise<{ days: DayAggregate[]; hrvBasis: "rmssd" | "sdnn" | "mixed" }> {
-  const rows = (await all(
+  const rows = (await newestOldestFirst(
     db,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
   const mDays = dailyAggregates(rows);
   const hGauge = scoreHealthDays(await healthDayInputs(db));
@@ -782,7 +799,7 @@ async function impactDayAggregates(
 
 async function impactFactors(db: D1Database): Promise<Array<{ name: string; dates: Set<string> }>> {
   const factors: Array<{ name: string; dates: Set<string> }> = [];
-  const journal = await all(db, "SELECT created_at, tags_json FROM journal LIMIT 500");
+  const journal = await newestOldestFirst(db, "SELECT created_at, tags_json FROM journal ORDER BY created_at DESC LIMIT 500");
   const tagDates = new Map<string, Set<string>>();
   for (const j of journal) {
     const date = String(j.created_at).slice(0, 10);
@@ -792,7 +809,7 @@ async function impactFactors(db: D1Database): Promise<Array<{ name: string; date
     }
   }
   for (const [name, dates] of tagDates) factors.push({ name: `tag: ${name}`, dates });
-  const sleepRows = await all(db, "SELECT end_at, duration_s FROM sleep LIMIT 500");
+  const sleepRows = await newestOldestFirst(db, "SELECT end_at, duration_s FROM sleep ORDER BY end_at DESC LIMIT 500");
   const goodSleep = new Set<string>();
   const shortSleep = new Set<string>();
   for (const s of sleepRows) {
@@ -885,11 +902,16 @@ const shiftDate = (d: string, n: number): string =>
   new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 async function seriesRows(db: D1Database, type: string): Promise<SeriesRow[]> {
-  const rows = await all(
-    db,
-    "SELECT type, value, unit, start_at, meta_json FROM health_samples WHERE type = ? ORDER BY start_at ASC LIMIT 20000",
-    type,
-  );
+  // Newest rows of each grain, each under its own cap, so a long run of
+  // hourly points can never push the daily rollups out (and vice versa).
+  const base = "SELECT type, value, unit, start_at, meta_json FROM health_samples WHERE type = ? AND";
+  const daily = await all(db, `${base} ${DAILY_ONLY_SQL} ORDER BY start_at DESC LIMIT 10000`, type);
+  const hourly = await all(db, `${base} ${HOURLY_ONLY_SQL} ORDER BY start_at DESC LIMIT 10000`, type);
+  const rows = [...daily, ...hourly].sort((a, b) => {
+    const as = String(a.start_at);
+    const bs = String(b.start_at);
+    return as < bs ? -1 : as > bs ? 1 : 0;
+  });
   return (rows as Array<Record<string, unknown>>).map((r) => ({
     type: String(r.type),
     value: r.value === null ? null : Number(r.value),
@@ -1042,9 +1064,9 @@ async function gaugeChartVm(db: D1Database, kind: "battery" | "stress" | "pressu
       : `${titles[kind]} is computed once per day — there is no hourly ${titles[kind]} to chart, and no hourly ${driverLabel} data is stored yet (it arrives with the Apple Health sync's hourly buckets).`;
     return { range: "day", chartHtml, caption: mc.caption, note };
   }
-  const rows = (await all(
+  const rows = (await newestOldestFirst(
     db,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
   const hDays = await healthDayInputs(db);
   const gaugeDays = mergeGaugeDays(measurementGaugeDays(rows), scoreHealthDays(hDays));
@@ -1311,16 +1333,19 @@ app.get("/api/workouts/:id", async (c) => {
 });
 
 async function labDays(db: D1Database) {
-  const asc = (await all(
+  const asc = (await newestOldestFirst(
     db,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
-  const sleepRows = await all(db, "SELECT end_at, duration_s FROM sleep LIMIT 500");
-  const stepRowsRaw = await all(db, "SELECT type, value, start_at, meta_json FROM health_samples WHERE type = 'step_count' LIMIT 2000");
+  const sleepRows = await newestOldestFirst(db, "SELECT end_at, duration_s FROM sleep ORDER BY end_at DESC LIMIT 500");
+  const stepRowsRaw = await newestOldestFirst(
+    db,
+    `SELECT type, value, start_at, meta_json FROM health_samples WHERE type = 'step_count' AND ${DAILY_ONLY_SQL} ORDER BY start_at DESC LIMIT 2000`,
+  );
   const stepRows = (stepRowsRaw as Array<Record<string, unknown>>)
     .filter((r) => rowGranularity(r.meta_json) !== "hourly")
     .map((r) => ({ type: String(r.type), value: r.value === null ? null : Number(r.value), start_at: String(r.start_at) }));
-  const journalRows = await all(db, "SELECT created_at, mood, tags_json FROM journal LIMIT 500");
+  const journalRows = await newestOldestFirst(db, "SELECT created_at, mood, tags_json FROM journal ORDER BY created_at DESC LIMIT 500");
   return buildLabDays(
     asc,
     sleepRows as unknown as Array<{ end_at: string; duration_s: number }>,
@@ -1695,9 +1720,9 @@ app.get("/longevity", async (c) => {
       : null;
   const todayStr = new Date().toISOString().slice(0, 10);
   const cutoff = new Date(Date.parse(`${todayStr}T00:00:00Z`) - 100 * 86_400_000).toISOString().slice(0, 10);
-  const sampleRows = (await all(
+  const sampleRows = (await newestOldestFirst(
     c.env.DB,
-    "SELECT type, value, unit, start_at, end_at, meta_json FROM health_samples ORDER BY start_at ASC LIMIT 10000",
+    `SELECT type, value, unit, start_at, end_at, meta_json FROM health_samples WHERE ${DAILY_ONLY_SQL} ORDER BY start_at DESC LIMIT 10000`,
   )) as Array<Record<string, unknown>>;
   const monthRows: MonthSampleRow[] = sampleRows
     .map((s) => ({
@@ -1709,7 +1734,7 @@ app.get("/longevity", async (c) => {
       granularity: rowGranularity(s.meta_json),
     }))
     .filter((r) => r.start_at.slice(0, 10) >= cutoff);
-  const sleepRows = (await all(c.env.DB, "SELECT start_at, end_at, duration_s FROM sleep LIMIT 500")) as unknown as Array<{
+  const sleepRows = (await newestOldestFirst(c.env.DB, "SELECT start_at, end_at, duration_s FROM sleep ORDER BY end_at DESC LIMIT 500")) as unknown as Array<{
     start_at: string;
     end_at: string;
     duration_s: number;
@@ -1882,9 +1907,9 @@ export async function runScheduled(env: Env, fetchImpl: typeof fetch = fetch): P
   const now = new Date();
   const { date: localDate, minutes } = localParts(now, cfg.timeZone);
   const localDateOf = (iso: string): string => localParts(new Date(iso), cfg.timeZone).date;
-  const measurements = (await all(
+  const measurements = (await newestOldestFirst(
     env.DB,
-    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT taken_at, rmssd_ms, baevsky_si, lf_hf_ratio FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasurementLike[];
   const scored = scoreSeries(measurements);
   const todays = scored.filter((p) => localDateOf(p.at) === localDate);
@@ -2444,9 +2469,9 @@ interface MeasRow extends MeasurementLike {
 }
 
 async function measAsc(db: D1Database): Promise<MeasRow[]> {
-  return (await all(
+  return (await newestOldestFirst(
     db,
-    "SELECT id, taken_at, rmssd_ms, sdnn_ms, mean_hr_bpm, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at ASC LIMIT 1000",
+    "SELECT id, taken_at, rmssd_ms, sdnn_ms, mean_hr_bpm, baevsky_si, lf_hf_ratio, source FROM measurements ORDER BY taken_at DESC LIMIT 1000",
   )) as unknown as MeasRow[];
 }
 
