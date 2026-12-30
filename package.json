@@ -12,7 +12,7 @@
   "license": "MIT",
   "name": "openhrv",
   "scripts": {
-    "check": "npm run typecheck && npm run test && npm run test:poster",
+    "check": "node scripts/public-guard.mjs && npm run typecheck && npm run test && npm run test:poster",
     "db:migrate": "wrangler d1 migrations apply DB --config wrangler.toml --remote",
     "db:migrate:local": "wrangler d1 migrations apply DB --config wrangler.toml --local",
     "deploy": "bash scripts/deploy.sh",

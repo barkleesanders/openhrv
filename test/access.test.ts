@@ -74,7 +74,7 @@ describe("Access session is verified, default deny", () => {
 
 describe("health-records import lanes need the import token", () => {
   const post = (path: string, token: string, db: StubD1) =>
-    app.request(path, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ dob: "1990-01-02" }) }, env(db));
+    app.request(path, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ dob: "1990-01-02" }) }, env(db)); // made-up date, public-guard:allow
   it("401 without it, accepted with it", async () => {
     const db = new StubD1();
     db.table("settings").push({ owner: OWNER, key: "import_token", value_json: "right" });
