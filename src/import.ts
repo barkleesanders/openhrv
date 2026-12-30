@@ -133,10 +133,31 @@ const HK_TYPE_MAP: Record<string, string> = {
   HKQuantityTypeIdentifierRespiratoryRate: "respiratory_rate",
   HKQuantityTypeIdentifierStepCount: "step_count",
   HKQuantityTypeIdentifierActiveEnergyBurned: "active_energy",
+  HKQuantityTypeIdentifierBasalEnergyBurned: "basal_energy",
+  HKQuantityTypeIdentifierDistanceWalkingRunning: "distance_walking_running",
   HKQuantityTypeIdentifierBodyMass: "body_mass",
   HKCategoryTypeIdentifierSleepAnalysis: "sleep_analysis",
   HKCategoryTypeIdentifierMindfulSession: "mindful_session",
 };
+
+/** Metres per unit for the distance units Apple Health writes. The chart
+ *  unit for distance_walking_running is "m", so km and mi are converted. */
+const DISTANCE_TO_M: Record<string, number> = { km: 1000, mi: 1609.344 };
+
+/** Bring an export.xml value onto the canonical unit of its sample type.
+ *  Apple writes oxygen saturation as a fraction (value="0.97" unit="%"),
+ *  while every other lane stores percent (97), so fractions are scaled to
+ *  percent; values already above 1 are percent and stay as they are.
+ *  Rounded to 6 decimals so 0.97 becomes exactly 97, not 97.00000000000001. */
+function toCanonicalUnit(type: string, value: number | null, unit: string): { value: number | null; unit: string } {
+  if (value === null) return { value, unit };
+  const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+  if (type === "spo2" && value <= 1) return { value: round6(value * 100), unit: "%" };
+  if (type === "distance_walking_running" && DISTANCE_TO_M[unit] !== undefined) {
+    return { value: round6(value * DISTANCE_TO_M[unit]), unit: "m" };
+  }
+  return { value, unit };
+}
 
 function attr(tag: string, name: string): string | null {
   const m = tag.match(new RegExp(`${name}="([^"]*)"`));
@@ -154,10 +175,13 @@ export function parseExportXml(xml: string, source = "apple_health", cap = 5000)
     const type = HK_TYPE_MAP[rawType] ?? rawType.replace(/^HK(Quantity|Category)TypeIdentifier/, "").toLowerCase();
     const start = attr(tag, "startDate");
     if (!start) continue;
+    // external_id below keeps the RAW value attribute, so rows imported
+    // before this unit normalisation still deduplicate.
+    const { value, unit } = toCanonicalUnit(type, num(attr(tag, "value")), attr(tag, "unit") ?? "");
     out.push({
       type,
-      value: num(attr(tag, "value")),
-      unit: attr(tag, "unit") ?? "",
+      value,
+      unit,
       start_at: start.replace(" ", "T"),
       end_at: (attr(tag, "endDate") ?? "").replace(" ", "T") || null,
       source: `${source}:${attr(tag, "sourceName") ?? ""}`,
