@@ -90,24 +90,45 @@ export function parseHealthAutoExport(root: unknown, source = "health_auto_expor
   return out;
 }
 
+/** Stable dedupe key for an iOS Shortcut sample. The unique index on
+ *  health_samples only covers rows with an external_id, so without this a
+ *  Shortcut that re-posts the same day stores it again and the day's total
+ *  doubles. Built from type, date, end and value, so samples that differ in
+ *  any of them stay separate. JSON keeps the parts unambiguous even when a
+ *  type or date contains a colon. */
+function shortcutExternalId(type: string, date: string, end: string | null, value: number | null): string {
+  return `shortcut:${JSON.stringify([type, date, end, value])}`;
+}
+
 /** iOS Shortcuts payload: flexible —
  *  { samples: [{type, value, unit, date}] } | { metrics: [...] } (HAE shape) |
  *  flat { hrv_sdnn_ms: 62, resting_hr_bpm: 58, sleep_hours: 7.4, date?: ISO }. */
 export function parseShortcutJson(root: unknown): NormalizedSample[] {
   const doc = root as Record<string, unknown>;
   if (Array.isArray(doc.samples)) {
-    return (doc.samples as Array<Record<string, unknown>>).map((s) => ({
-      type: String(s.type ?? "sample"),
-      value: num(s.value),
-      unit: String(s.unit ?? ""),
-      start_at: String(s.date ?? s.start ?? new Date().toISOString()),
-      end_at: typeof s.end === "string" ? s.end : null,
-      source: "shortcut",
-      external_id: null,
-      meta: (s.meta as Record<string, unknown>) ?? {},
-    }));
+    return (doc.samples as Array<Record<string, unknown>>).map((s) => {
+      const type = String(s.type ?? "sample");
+      const value = num(s.value);
+      const given = s.date ?? s.start;
+      const start_at = String(given ?? new Date().toISOString());
+      const end_at = typeof s.end === "string" ? s.end : null;
+      // No date in the payload means start_at is "now": leave external_id
+      // null, as before, rather than invent a key that never repeats.
+      const dated = given !== undefined && given !== null && start_at !== "";
+      return {
+        type,
+        value,
+        unit: String(s.unit ?? ""),
+        start_at,
+        end_at,
+        source: "shortcut",
+        external_id: dated ? shortcutExternalId(type, start_at, end_at, value) : null,
+        meta: (s.meta as Record<string, unknown>) ?? {},
+      };
+    });
   }
   if (Array.isArray(doc.metrics)) return parseHealthAutoExport(root, "shortcut");
+  const dated = typeof doc.date === "string" && doc.date !== "";
   const date = typeof doc.date === "string" ? doc.date : new Date().toISOString();
   const units: Record<string, string> = {
     hrv_sdnn_ms: "ms", resting_hr_bpm: "bpm", heart_rate_bpm: "bpm",
@@ -117,7 +138,16 @@ export function parseShortcutJson(root: unknown): NormalizedSample[] {
   for (const [k, v] of Object.entries(doc)) {
     const n = num(v);
     if (n !== null && k !== "date") {
-      out.push({ type: k, value: n, unit: units[k] ?? "", start_at: date, end_at: null, source: "shortcut", external_id: null, meta: {} });
+      out.push({
+        type: k,
+        value: n,
+        unit: units[k] ?? "",
+        start_at: date,
+        end_at: null,
+        source: "shortcut",
+        external_id: dated ? shortcutExternalId(k, date, null, n) : null,
+        meta: {},
+      });
     }
   }
   return out;
