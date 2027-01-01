@@ -1,0 +1,6 @@
+{
+  "hard_limit_seconds": 60,
+  "test_command": "npm test",
+  "typecheck_command": "npm run typecheck",
+  "slow_threshold": 10
+}
