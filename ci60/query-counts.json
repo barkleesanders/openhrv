@@ -1,0 +1,8 @@
+{
+  "counts": {
+    "src/import.ts": 1,
+    "src/index.ts": 65,
+    "src/push.ts": 1
+  },
+  "method": "static query sites per query file (ci60/count-queries.py)"
+}
